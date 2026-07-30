@@ -103,7 +103,7 @@ code-enhancer/                          ← root of the Java backend project
 │
 ├── src/
 │   ├── main/
-│   │   ├── java/com/codeenhancer/
+│   │   ├── java/com/example/codeenhancer/
 │   │   │   ├── CodeEnhancerApplication.java    ← entry point, run this
 │   │   │   │
 │   │   │   ├── controller/
@@ -123,14 +123,14 @@ code-enhancer/                          ← root of the Java backend project
 │   │       └── application.properties          ← server config (port 8080)
 │   │
 │   └── test/
-│       └── java/com/codeenhancer/
+│       └── java/com/example/codeenhancer/
 │           └── controller/
 │               └── AnalyzeControllerTest.java  ← MockMvc tests
 │
 └── README.md                                   ← this file
 ```
 
-> **Agent rule:** Never create files outside this structure without being explicitly asked. Never rename packages or move files. The package name is always `com.codeenhancer`.
+> **Agent rule:** Never create files outside this structure without being explicitly asked. Never rename packages or move files. The package name is always `com.example.codeenhancer`.
 
 ---
 
@@ -182,12 +182,14 @@ Returns `200 OK` with body `"Code Enhancer API is running!"`. Used to verify the
 **Goal:** Prove the full request → controller → service → response pipeline works before adding any logic.
 
 What was built:
-- Spring Boot project with Maven (`pom.xml`)
-- `AnalyzeRequest` and `AnalyzeResponse` Java records
+- Spring Boot 4.1.0 project with Maven (`pom.xml`) — `spring-boot-starter-webmvc` + `spring-boot-starter-validation`, no JPA/database dependency
+- `AnalyzeRequest` and `AnalyzeResponse` Java records (`model/`), with `@NotBlank` validation on request fields
 - `AnalyzeController` with `POST /api/analyze` and `GET /api/health`
 - `AnalysisService` returning a **hardcoded stub response** (no real analysis yet)
-- `CorsConfig` to allow browser requests
-- `AnalyzeControllerTest` with 5 MockMvc tests
+- `CorsConfig` (`WebMvcConfigurer`) to allow browser/extension requests to `/api/**`
+- `AnalyzeControllerTest` with 5 MockMvc tests (`@WebMvcTest` + `@MockitoBean` for `AnalysisService`)
+
+Note: this project uses Spring Boot 4.1.0, where the web starter is named `spring-boot-starter-webmvc` (not `spring-boot-starter-web`) and `@WebMvcTest` lives in `org.springframework.boot.webmvc.test.autoconfigure`. Building requires JDK 17+ on `JAVA_HOME`/`PATH` — this machine's default `java` resolves to JDK 8, so point Maven at a JDK 17+ install explicitly when running `mvnw`.
 
 How to verify Phase 1 is working:
 1. Run `CodeEnhancerApplication.java`
@@ -197,47 +199,63 @@ How to verify Phase 1 is working:
 
 ---
 
-### 🔲 Phase 2 — Static analysis engine (NEXT)
+### ✅ Phase 2 — Static analysis engine (COMPLETE)
 **Goal:** Replace the hardcoded stub in `AnalysisService.analyze()` with real pattern detection. No AI calls yet — static analysis only.
 
-What to build:
-- Add `JavaParser` dependency to `pom.xml`
-- Create `JavaAnalyzer` class in `service/` that walks the Java AST and counts loop nesting depth
-- Create `PythonAnalyzer` class in `service/` that uses regex + keyword matching
-- `AnalysisService` routes to the correct analyzer based on `request.language()`
-- Cover these 5 patterns (handles ~80% of LeetCode problems):
+What was built:
+- Added `javaparser-core` (3.26.2) dependency to `pom.xml`
+- `JavaAnalyzer` (`service/`) — parses the submitted code with `StaticJavaParser` (falling back to wrapping bare snippets in a dummy method if they don't parse as a full compilation unit) and walks the AST to detect all 5 patterns below
+- `PythonAnalyzer` (`service/`) — regex + indentation-tracking, since there's no AST available for Python without an extra parser dependency
+- `ComplexityResult` (`service/`) — small internal record (`timeComplexity`, `spaceComplexity`, `explanation`) shared by both analyzers and consumed by `AnalysisService`
+- `AnalysisService` now routes to `JavaAnalyzer` or `PythonAnalyzer` based on `request.language()` and maps the result into `AnalyzeResponse`
+- `optimizedCode` is still a passthrough of the submitted code — actual rewritten/optimized code generation is deferred to the AI layer (Phase 3), since static analysis only detects complexity
+- Pattern detection is priority-ordered: BFS/DFS → binary search → sorting → nested/single loops → unknown, so e.g. a BFS loop with a division-by-2 elsewhere isn't misclassified as binary search
+- Unit tests: `JavaAnalyzerTest` (7 tests) and `PythonAnalyzerTest` (6 tests), covering all 5 patterns plus the unknown fallback for each analyzer
 
-| Pattern | Time complexity | Detection signal |
-|---|---|---|
-| Single loop | O(n) | One `for`/`while` loop |
-| Nested loops | O(n²) | Two loops, one inside the other |
-| Binary search | O(log n) | Loop that halves a range each iteration |
-| Sorting call | O(n log n) | `Arrays.sort()`, `.sort()`, `sorted()` |
-| BFS / DFS | O(V+E) | Queue/stack + visited set pattern |
+| Pattern | Time complexity | Space complexity | Detection signal |
+|---|---|---|---|
+| Single loop | O(n) | O(1) | One `for`/`while` loop |
+| Nested loops | O(n²) | O(1) | Two loops, one inside the other |
+| Binary search | O(log n) | O(1) | Loop that halves a range each iteration (division by 2) |
+| Sorting call | O(n log n) | O(n) | `Arrays.sort()`, `.sort()`, `sorted()` |
+| BFS / DFS | O(V+E) | O(n) | Queue/stack + a `visited` tracking variable |
+| Unrecognized | O(unknown) | O(unknown) | No pattern matched — never guessed |
 
-Agent instructions for Phase 2:
+How to verify Phase 2 is working:
+1. Run the app and `POST /api/analyze` with a nested-loop Java snippet → `"O(n²)"` / `"O(1)"`
+2. `POST` a binary-search Java snippet (`mid = (low + high) / 2`) → `"O(log n)"`
+3. `POST` a Python snippet using `.sort()` or `sorted()` → `"O(n log n)"`
+4. `POST` code with no recognizable pattern → `"O(unknown)"` for both fields
+5. `mvn test` → all `JavaAnalyzerTest`/`PythonAnalyzerTest` cases pass
+
+Agent instructions for Phase 2 (retained for reference):
 - Do NOT touch `AnalyzeController`, `AnalyzeRequest`, `AnalyzeResponse`, or `CorsConfig`
 - Only modify `AnalysisService.java` and add new files in `service/`
-- All new analyzer classes go in `com.codeenhancer.service`
+- All new analyzer classes go in `com.example.codeenhancer.service`
 - Return `"O(unknown)"` if no pattern is recognized — do not guess
 
 ---
 
 ### 🔲 Phase 3 — AI fallback layer
-**Goal:** When static analysis returns `"O(unknown)"`, call the Anthropic API and get a structured JSON response.
+**Goal:** Use the Anthropic API for the two things static analysis structurally cannot do: (1) determining complexity when static analysis can't, and (2) generating an actual optimized code rewrite, which is a generative task no AST/regex analyzer can perform.
+
+**Design decision (why AI is not "all or nothing"):** We deliberately do NOT let the AI decide complexity on every request. Big-O has a deterministic right answer, and static analysis (`JavaAnalyzer`/`PythonAnalyzer`) already gets it right for free, instantly, with no hallucination risk for the 5 known patterns. LLMs are unreliable at precise complexity reasoning (amortized costs, hidden complexity inside library calls, etc.), so they should only be trusted with complexity when static analysis has no answer. Optimized code, however, is inherently generative — today `AnalysisService` just passes through the original code as `optimizedCode` (see Phase 2 notes) even when complexity is known, which means no real optimization ever happens. That's the gap Phase 3 closes.
 
 What to build:
 - Add HTTP client dependency (`spring-boot-starter-webflux` or OkHttp) to `pom.xml`
 - Create `AiAnalysisService` in `service/` that calls the Anthropic API
+- **Always** call `AiAnalysisService` to generate `optimizedCode` + `explanation` — even when static analysis already knows the complexity. Pass the static analysis result (or "unknown") into the prompt as context so the AI doesn't have to re-derive complexity it's already been given.
+- Only ask the AI to *determine* `timeComplexity`/`spaceComplexity` itself when static analysis returned `"O(unknown)"` for that field — otherwise trust the static analyzer's value and use the AI's response only for the code/explanation fields
 - The prompt must instruct the model to return **only valid JSON** matching `AnalyzeResponse` fields — no preamble, no markdown fences
 - Parse the JSON response back into an `AnalyzeResponse` object
 - Store the API key in an environment variable named `ANTHROPIC_API_KEY` — never hardcode it
-- Add an in-memory cache (`HashMap<String, AnalyzeResponse>`) keyed by MD5 hash of the submitted code
+- Add an in-memory cache (`HashMap<String, AnalyzeResponse>`) keyed by MD5 hash of the submitted code, so repeated submissions of the same code skip the AI call entirely
 
 Agent instructions for Phase 3:
-- Do NOT call the AI if static analysis already returned a known complexity
+- Do NOT let the AI override a complexity value that static analysis already determined — static analysis is authoritative for known patterns
+- DO call the AI on every request that isn't a cache hit, since `optimizedCode` generation always needs it
 - Do NOT store the API key in any file — environment variable only
-- Cache both AI results and static analysis results
+- Cache the final merged `AnalyzeResponse` (static complexity + AI-generated code/explanation), keyed by code hash
 
 ---
 
@@ -297,7 +315,7 @@ These rules apply to every file in this project. Do not deviate from them.
 - No business logic in controllers — controllers only call services and return responses
 
 **Naming:**
-- Package: always `com.codeenhancer`
+- Package: always `com.example.codeenhancer`
 - Analyzer classes: `JavaAnalyzer`, `PythonAnalyzer`
 - AI service class: `AiAnalysisService`
 - Cache component (if extracted): `AnalysisCache`
