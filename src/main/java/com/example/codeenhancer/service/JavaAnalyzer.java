@@ -37,7 +37,7 @@ class JavaAnalyzer {
 
         int loopDepth = maxLoopNestingDepth(ast);
         if (loopDepth >= 2) {
-            return new ComplexityResult("O(n²)", "O(1)",
+            return new ComplexityResult("O(n^"+ loopDepth + ")", "O(1)",
                     "Found " + loopDepth + " nested loops — the inner loop runs to completion for every outer iteration.");
         }
         if (loopDepth == 1) {
